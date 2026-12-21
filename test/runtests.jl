@@ -1,6 +1,7 @@
 using Test
 
 @testset "MicroclimateMapper" begin
+    @testset "cloud"          begin include("cloud.jl") end
     @testset "landcover"      begin include("landcover.jl") end
     @testset "terrain"        begin include("terrain.jl") end
     @testset "output writing" begin include("output_writing.jl") end

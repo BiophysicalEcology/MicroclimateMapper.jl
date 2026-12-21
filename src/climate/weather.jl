@@ -1116,6 +1116,7 @@ end
 @inline function _assemble!(::MinMax, ::Timestep, buffers, weather, source, ctx,
                             variables, overrides, I)
     _read_native!(buffers, weather, variables, I)
+    _compute_solar_field!(ctx)
     _run_physics!(buffers, ctx, _ENVELOPE_PHYSICS, variables, overrides)
     return nothing
 end
@@ -1322,33 +1323,30 @@ function derive!(::Reference{WindSpeed{Mean}}, buffers, ctx)
     buffers.reference_wind_speed_mean .= (buffers.reference_wind_speed_min .+ buffers.reference_wind_speed_max) ./ 2
     return nothing
 end
+# Reads the clear-sky field from `_compute_solar_field!`.
 function derive!(::CloudCover, buffers, ctx)
-    (; scratch, site) = ctx
-    # `flat_terrain_template` is constant except for elevation/pressure/lat/lon;
-    # swap those four in via `setproperties` (zero-cost).
-    flat_terrain = setproperties(scratch.cloud_constants.flat_terrain_template,
-        (; site.elevation,
-           atmospheric_pressure = ctx.atmospheric_pressure,
-           site.latitude, site.longitude),
-    )
-    cloud_from_solar_radiation!(buffers.cloud_cover, scratch.solar.out,
-        buffers.global_radiation, flat_terrain, buffers.days_of_year,
-        scratch.solar.buffers;
-        solar_model = scratch.cloud_constants.solar_model,
-        hours = scratch.cloud_constants.hours,
-    )
+    _cloud_from_solar_output!(buffers.cloud_cover, buffers.global_radiation,
+        ctx.scratch.solar.out.global_horizontal, length(ctx.scratch.cloud_constants.hours),
+        Angstrom())
     return nothing
 end
+
+# Diel cloud inputs as ratios of the daily cloud; `CloudCover(Mean())` rescales all three.
+const _CLOUD_RATIOS = (cloud_cover_mean = 1.0, cloud_cover_max = 1.6, cloud_cover_min = 0.4)
+
 function derive!(::CloudCover{Minimum}, buffers, ctx)
-    buffers.cloud_cover_min .= clamp.(buffers.cloud_cover .* 0.5, 0.0, 1.0)
+    @. buffers.cloud_cover_min = min(buffers.cloud_cover * _CLOUD_RATIOS.cloud_cover_min, 1.0)
     return nothing
 end
 function derive!(::CloudCover{Maximum}, buffers, ctx)
-    buffers.cloud_cover_max .= clamp.(buffers.cloud_cover .* 2.0, 0.0, 1.0)
+    @. buffers.cloud_cover_max = min(buffers.cloud_cover * _CLOUD_RATIOS.cloud_cover_max, 1.0)
     return nothing
 end
 function derive!(::CloudCover{Mean}, buffers, ctx)
-    buffers.cloud_cover_mean .= (buffers.cloud_cover_min .+ buffers.cloud_cover_max) ./ 2
+    outputs = (; buffers.cloud_cover_mean, buffers.cloud_cover_max, buffers.cloud_cover_min)
+    conserve_daily_cloud!(outputs, buffers.cloud_cover,
+        Microclimate.MINMAX_FORCING_MODEL.cloud_cover, ctx.scratch.solar.out,
+        ctx.scratch.cloud_constants.hours, _CLOUD_RATIOS)
     return nothing
 end
 function derive!(::SoilTemperature{Mean}, buffers, ctx)
